@@ -57,6 +57,11 @@ export const api = {
     ),
 
   getAuthStatus: () => call<[], AuthStatus>("get_auth_status"),
+  startCompanionLogin: () =>
+    call<[], { ok: boolean; url: string | null; message: string }>(
+      "start_companion_login"
+    ),
+  stopCompanionLogin: () => call<[], { ok: boolean }>("stop_companion_login"),
   startChromeLogin: () =>
     call<[], { ok: boolean; message: string }>("start_chrome_login"),
   importChromeCookies: () =>

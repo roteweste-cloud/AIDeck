@@ -14,6 +14,7 @@ for _p in (str(_PLUGIN_DIR), str(_PLUGIN_DIR / "py_modules")):
 import decky
 
 from backend.audio import AudioRecorder
+from backend.auth_server import CompanionLoginServer
 from backend.capture import SHOT_PATH, capture_screen
 from backend.config import SettingsManager
 from backend.database import ThreadDatabase
@@ -39,6 +40,7 @@ class Plugin:
             runtime_dir=decky.DECKY_PLUGIN_RUNTIME_DIR,
             model=cfg.get("gemini_model", "gemini-2.5-flash"),
         )
+        self.login_server = CompanionLoginServer(self._save_cookies_and_notify)
 
         self._active_game_id = "steam_home"
         self._active_game_name = "SteamOS / Allgemein"
@@ -62,7 +64,15 @@ class Plugin:
     async def _unload(self) -> None:
         if hasattr(self, "input_listener"):
             await self.input_listener.stop()
+        if hasattr(self, "login_server"):
+            await self.login_server.stop()
         decky.logger.info("AIDeck backend unloaded.")
+
+    async def _save_cookies_and_notify(self, psid: str, psidts: str) -> Dict[str, Any]:
+        res = await self.provider.save_manual_cookies(psid, psidts)
+        if res.get("authenticated"):
+            await decky.emit("aideck_toast", "AIDeck", "Gemini-Login erfolgreich verbunden!")
+        return res
 
     # --- Global trigger callbacks ---
 
@@ -253,6 +263,15 @@ class Plugin:
     async def get_auth_status(self) -> Dict[str, Any]:
         self._ensure_initialized()
         return await self.provider.get_auth_status()
+
+    async def start_companion_login(self) -> Dict[str, Any]:
+        self._ensure_initialized()
+        return await self.login_server.start()
+
+    async def stop_companion_login(self) -> Dict[str, Any]:
+        self._ensure_initialized()
+        await self.login_server.stop()
+        return {"ok": True}
 
     async def start_chrome_login(self) -> Dict[str, Any]:
         self._ensure_initialized()

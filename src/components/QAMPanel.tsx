@@ -5,6 +5,7 @@ import {
   PanelSectionRow,
   ToggleField,
 } from "@decky/ui";
+import { toaster } from "@decky/api";
 import { api } from "../api";
 import { ChatView } from "./ChatView";
 import type { AuthStatus, PluginSettings, UpdateStatus } from "../types";
@@ -25,8 +26,14 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [companionUrl, setCompanionUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showInlineChat, setShowInlineChat] = useState<boolean>(false);
+
+  const notify = (msg: string) => {
+    setFeedback(msg);
+    toaster.toast({ title: "AIDeck", body: msg });
+  };
 
   const loadAll = async () => {
     setLoadError(null);
@@ -69,23 +76,29 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
     }
   };
 
+  const handleStartCompanionLogin = async () => {
+    const res = await api.startCompanionLogin();
+    if (res.ok && res.url) {
+      setCompanionUrl(res.url);
+    }
+    notify(res.message);
+  };
+
   const handleStartChromeLogin = async () => {
-    setFeedback("Starte Chrome-Login-Fenster (Desktop-Modus)...");
     const res = await api.startChromeLogin();
-    setFeedback(res.message);
+    notify(res.message);
   };
 
   const handleImportCookies = async () => {
-    setFeedback("Importiere Gemini-Session über Chrome CDP...");
     const res = await api.importChromeCookies();
     setAuth(res);
-    setFeedback(res.message);
+    notify(res.message);
   };
 
   const handleInstallUpdate = async () => {
-    setFeedback("Lade und installiere Update...");
+    notify("Lade und installiere Update...");
     const res = await api.installUpdate();
-    setFeedback(res.message);
+    notify(res.message);
   };
 
   if (!settings) {
@@ -163,14 +176,49 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
             {auth?.message ? ` — ${auth.message}` : ""}
           </div>
         </PanelSectionRow>
+        {feedback && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", color: "#fbbf24" }}>{feedback}</div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={handleStartCompanionLogin}>
+            Login-Seite für PC/Handy starten (Game Mode)
+          </ButtonItem>
+        </PanelSectionRow>
+        {companionUrl && (
+          <PanelSectionRow>
+            <div
+              style={{
+                fontSize: "12px",
+                background: "rgba(59,130,246,0.18)",
+                padding: "8px",
+                borderRadius: "6px",
+                wordBreak: "break-all",
+              }}
+            >
+              Öffne im Browser auf PC/Handy:
+              <br />
+              <strong style={{ color: "#93c5fd" }}>{companionUrl}</strong>
+            </div>
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleStartChromeLogin}>
-            1. Chrome für Gemini-Login starten
+            Alternativ: Chrome-Login (nur Desktop-Modus)
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleImportCookies}>
-            2. Session aus Chrome übernehmen
+            Session aus Chrome übernehmen (CDP)
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() => api.getAuthStatus().then(setAuth)}
+          >
+            Login-Status neu prüfen
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
