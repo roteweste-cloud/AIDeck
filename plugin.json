@@ -1,7 +1,7 @@
 {
   "name": "AIDeck",
   "author": "roteweste-cloud",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "flags": ["root"],
   "api_version": 1,
   "publish": {

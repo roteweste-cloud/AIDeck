@@ -25,17 +25,28 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showInlineChat, setShowInlineChat] = useState<boolean>(false);
 
   const loadAll = async () => {
-    const [s, a, u] = await Promise.all([
-      api.getSettings(),
-      api.getAuthStatus(),
-      api.checkForUpdate(),
-    ]);
-    setSettings(s);
-    setAuth(a);
-    setUpdate(u);
+    setLoadError(null);
+    try {
+      const s = await api.getSettings();
+      setSettings(s);
+    } catch (err) {
+      setLoadError(`Backend nicht erreichbar: ${String(err)}`);
+      return;
+    }
+
+    api
+      .getAuthStatus()
+      .then(setAuth)
+      .catch((err) => setFeedback(`Auth-Status Fehler: ${String(err)}`));
+
+    api
+      .checkForUpdate()
+      .then(setUpdate)
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -81,8 +92,17 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
     return (
       <PanelSection title="AIDeck">
         <PanelSectionRow>
-          <div>Lade Einstellungen...</div>
+          <div style={{ fontSize: "12px", color: loadError ? "#f87171" : undefined }}>
+            {loadError ?? "Lade Einstellungen..."}
+          </div>
         </PanelSectionRow>
+        {loadError && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={loadAll}>
+              Erneut versuchen
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
       </PanelSection>
     );
   }

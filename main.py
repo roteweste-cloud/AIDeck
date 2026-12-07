@@ -2,8 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+_PLUGIN_DIR = Path(__file__).resolve().parent
+for _p in (str(_PLUGIN_DIR), str(_PLUGIN_DIR / "py_modules")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import decky
 
@@ -17,7 +23,11 @@ from backend.updater import PluginUpdater
 
 
 class Plugin:
-    async def _main(self) -> None:
+    _initialized: bool = False
+
+    def _ensure_initialized(self) -> None:
+        if self._initialized:
+            return
         self.settings_mgr = SettingsManager(decky.DECKY_PLUGIN_SETTINGS_DIR)
         self.db = ThreadDatabase(decky.DECKY_PLUGIN_RUNTIME_DIR)
         self.audio = AudioRecorder()
@@ -39,8 +49,15 @@ class Plugin:
             on_ptt_down=self._handle_global_ptt_down,
             on_ptt_up=self._handle_global_ptt_up,
         )
-        await self.input_listener.start()
-        decky.logger.info("AIDeck v3.0.0 backend initialized.")
+        self._initialized = True
+
+    async def _main(self) -> None:
+        try:
+            self._ensure_initialized()
+            await self.input_listener.start()
+            decky.logger.info("AIDeck v3.0.1 backend initialized.")
+        except Exception as exc:
+            decky.logger.error(f"AIDeck _main init error: {exc}")
 
     async def _unload(self) -> None:
         if hasattr(self, "input_listener"):
@@ -81,38 +98,47 @@ class Plugin:
     # --- RPC methods exposed to @decky/api ---
 
     async def get_settings(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         return self.settings_mgr.get()
 
     async def save_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_initialized()
         updated = self.settings_mgr.update(patch)
         if "gemini_model" in patch:
             self.provider.model = updated["gemini_model"]
         return updated
 
     async def set_active_game(self, game_id: str, game_name: str) -> Dict[str, Any]:
+        self._ensure_initialized()
         self._active_game_id = game_id
         self._active_game_name = game_name
         return self.db.get_thread(game_id, game_name)
 
     async def get_thread(self, game_id: str, game_name: str) -> Dict[str, Any]:
+        self._ensure_initialized()
         return self.db.get_thread(game_id, game_name)
 
     async def reset_thread(self, game_id: str, game_name: str) -> Dict[str, Any]:
+        self._ensure_initialized()
         return self.db.reset_thread(game_id, game_name)
 
     async def capture_screenshot(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         _, b64, err = await capture_screen()
         return {"ok": b64 is not None, "image_b64": b64, "error": err}
 
     async def start_ptt_recording(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         ok, err = await self.audio.start()
         return {"ok": ok, "error": err}
 
     async def stop_ptt_recording(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         path, err = await self.audio.stop()
         return {"ok": path is not None, "audio_path": str(path) if path else None, "error": err}
 
     async def start_trigger_record(self, target: str) -> Dict[str, Any]:
+        self._ensure_initialized()
         if target not in ("overlay_trigger", "ptt_trigger"):
             return {"ok": False, "error": "Ungültiges Ziel."}
         binding = await self.input_listener.record_trigger(timeout=5.0)
@@ -129,6 +155,7 @@ class Plugin:
         include_screenshot: bool,
         audio_path: Optional[str] = None,
     ) -> Dict[str, Any]:
+        self._ensure_initialized()
         asyncio.create_task(
             self._stream_prompt_task(
                 game_id,
@@ -224,19 +251,25 @@ class Plugin:
     # --- Auth & Updates ---
 
     async def get_auth_status(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         return await self.provider.get_auth_status()
 
     async def start_chrome_login(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         return await self.provider.start_chrome_login()
 
     async def import_chrome_cookies(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         return await self.provider.import_chrome_cookies()
 
     async def save_manual_cookies(self, psid: str, psidts: str) -> Dict[str, Any]:
+        self._ensure_initialized()
         return await self.provider.save_manual_cookies(psid, psidts)
 
     async def check_for_update(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         return await self.updater.check_for_update()
 
     async def install_update(self) -> Dict[str, Any]:
+        self._ensure_initialized()
         return await self.updater.install_latest()
