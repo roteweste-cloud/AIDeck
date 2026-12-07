@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import re
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
@@ -36,6 +38,9 @@ class GeminiWebProvider(BaseAIProvider):
         self.chrome_profile_dir = Path(runtime_dir) / "chrome-profile"
         self.model = model
         self._snlm0e: Optional[str] = None
+        self._bl: Optional[str] = None
+        self._fsid: Optional[str] = None
+        self._push_id: str = "feeds/mcudyrk2a4khkz"
         self._chrome_proc: Optional[asyncio.subprocess.Process] = None
 
     def _load_cookies(self) -> Dict[str, str]:
@@ -177,7 +182,7 @@ class GeminiWebProvider(BaseAIProvider):
             ),
         }
 
-    async def _fetch_snlm0e(self, cookie_hdr: str) -> str:
+    async def _fetch_session_tokens(self, cookie_hdr: str) -> None:
         proc = await asyncio.create_subprocess_exec(
             "curl",
             "-fsSL",
@@ -197,13 +202,22 @@ class GeminiWebProvider(BaseAIProvider):
                 f"Gemini-Abruf fehlgeschlagen: {stderr.decode(errors='ignore').strip()[:120]}"
             )
         html_text = stdout.decode("utf-8", errors="ignore")
-        match = re.search(r'"SNlM0e":"([^"]+)"', html_text)
-        if not match:
+        m_at = re.search(r'"SNlM0e":\s*"([^"]+)"', html_text)
+        if not m_at:
             raise RuntimeError(
                 "Gemini-Session ungültig oder abgelaufen (kein SNlM0e-Token). "
                 "Bitte Cookies im QAM-Menü neu verbinden."
             )
-        return match.group(1)
+        self._snlm0e = m_at.group(1)
+        m_bl = re.search(r'"cfb2h":\s*"([^"]+)"', html_text)
+        m_sid = re.search(r'"FdrFJe":\s*"([^"]+)"', html_text)
+        m_push = re.search(r'"qKIAYe":\s*"([^"]+)"', html_text)
+        if m_bl:
+            self._bl = m_bl.group(1)
+        if m_sid:
+            self._fsid = m_sid.group(1)
+        if m_push:
+            self._push_id = m_push.group(1)
 
     async def _upload_file(self, cookie_hdr: str, path: Path) -> Tuple[str, str]:
         proc = await asyncio.create_subprocess_exec(
@@ -214,7 +228,7 @@ class GeminiWebProvider(BaseAIProvider):
             "-X",
             "POST",
             "-H",
-            "Push-ID: feeds/mcudyrk2a4khkz",
+            f"Push-ID: {self._push_id}",
             "-H",
             "Origin: https://gemini.google.com",
             "-H",
@@ -293,7 +307,7 @@ class GeminiWebProvider(BaseAIProvider):
 
         cookie_hdr = self._cookie_header(cookies)
         if not self._snlm0e:
-            self._snlm0e = await self._fetch_snlm0e(cookie_hdr)
+            await self._fetch_session_tokens(cookie_hdr)
 
         effective_prompt = prompt.strip()
         if not effective_prompt and audio_path:
@@ -313,22 +327,42 @@ class GeminiWebProvider(BaseAIProvider):
             if fp and fp.exists():
                 uploaded.append(await self._upload_file(cookie_hdr, fp))
 
-        chat_meta = provider_meta.get("gemini_metadata") or ["", "", ""]
-        if not isinstance(chat_meta, list) or len(chat_meta) < 3:
-            chat_meta = ["", "", ""]
-
-        if uploaded:
-            file_entries = [[[fid], fname] for fid, fname in uploaded]
-            inner_req = [[effective_prompt, 0, None, file_entries], None, chat_meta]
+        default_meta: List[Any] = ["", "", "", None, None, None, None, None, None, ""]
+        saved_meta = provider_meta.get("gemini_metadata")
+        if isinstance(saved_meta, list) and len(saved_meta) >= 3:
+            chat_meta = default_meta.copy()
+            chat_meta[0] = saved_meta[0] or ""
+            chat_meta[1] = saved_meta[1] or ""
+            chat_meta[2] = saved_meta[2] or ""
         else:
-            inner_req = [[effective_prompt], None, chat_meta]
+            chat_meta = default_meta
+
+        req_file_data = [[[fid, 1], fname] for fid, fname in uploaded] if uploaded else None
+        message_content = [effective_prompt, 0, None, req_file_data, None, None, 0]
+
+        inner_req_list: List[Any] = [None] * 81
+        inner_req_list[0] = message_content
+        inner_req_list[1] = ["de"]
+        inner_req_list[2] = chat_meta
+        inner_req_list[7] = 1
 
         body_str = urllib.parse.urlencode(
             {
-                "at": self._snlm0e,
-                "f.req": json.dumps([None, json.dumps(inner_req)]),
+                "at": self._snlm0e or "",
+                "f.req": json.dumps([None, json.dumps(inner_req_list)]),
             }
         )
+
+        params: Dict[str, Any] = {
+            "hl": "de",
+            "_reqid": random.randint(100000, 999999),
+            "rt": "c",
+        }
+        if self._bl:
+            params["bl"] = self._bl
+        if self._fsid:
+            params["f.sid"] = self._fsid
+        stream_url = f"{GEMINI_STREAM_URL}?{urllib.parse.urlencode(params)}"
 
         ensure_deck_dir(SHM_DIR)
         req_file = SHM_DIR / "req.body"
@@ -336,6 +370,7 @@ class GeminiWebProvider(BaseAIProvider):
 
         last_text = ""
         latest_meta: Optional[List[str]] = None
+        debug_sample: List[str] = []
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -355,12 +390,14 @@ class GeminiWebProvider(BaseAIProvider):
                 "-H",
                 "X-Same-Domain: 1",
                 "-H",
+                f'x-goog-ext-525005358-jspb: ["{uuid.uuid4()}",1]',
+                "-H",
                 f"User-Agent: {USER_AGENT}",
                 "-H",
                 f"Cookie: {cookie_hdr}",
                 "--data-binary",
                 f"@{req_file}",
-                GEMINI_STREAM_URL,
+                stream_url,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -371,6 +408,8 @@ class GeminiWebProvider(BaseAIProvider):
                 if not raw_line:
                     break
                 line = raw_line.decode("utf-8", errors="ignore")
+                if len(debug_sample) < 3 and line.strip():
+                    debug_sample.append(line.strip()[:120])
                 text, meta = self._extract_from_wrb_frame(line)
                 if meta:
                     latest_meta = meta
@@ -391,9 +430,10 @@ class GeminiWebProvider(BaseAIProvider):
 
         if not last_text:
             self._snlm0e = None
+            snippet = " | ".join(debug_sample)[:160]
             raise RuntimeError(
-                "Leere Antwort von Gemini (evtl. Session abgelaufen – bitte Cookies im QAM neu verbinden)."
+                f"Leere Antwort von Gemini ({snippet or 'kein Output'})."
             )
 
-        new_meta = {"gemini_metadata": latest_meta or chat_meta}
+        new_meta = {"gemini_metadata": latest_meta or chat_meta[:3]}
         yield "", new_meta
