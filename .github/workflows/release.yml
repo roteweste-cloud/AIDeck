@@ -42,10 +42,20 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Bundle Python dependencies into py_modules
+      - name: Bundle Python dependencies into py_modules (Python 3.11 + 3.12 + 3.13 ABI wheels)
         run: |
           mkdir -p build/AIDeck/py_modules
           pip install --no-cache-dir --target build/AIDeck/py_modules -r requirements.txt
+          # Add C-extension .so files for Python 3.12 and 3.13 alongside 3.11 without overwriting
+          for pyver in 3.12 3.13; do
+            rm -rf /tmp/abi_ext
+            mkdir -p /tmp/abi_ext
+            pip install --no-cache-dir --no-deps --only-binary=:all: \
+              --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux_2_28_x86_64 \
+              --python-version "$pyver" --target /tmp/abi_ext \
+              orjson pydantic-core || true
+            cp -rn /tmp/abi_ext/* build/AIDeck/py_modules/ || true
+          done
 
       - name: Assemble Decky plugin ZIP
         run: |

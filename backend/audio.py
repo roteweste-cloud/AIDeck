@@ -6,7 +6,7 @@ import signal
 from pathlib import Path
 from typing import Optional
 
-from .deck_env import spawn_as_deck
+from .deck_env import ensure_deck_dir, spawn_as_deck
 
 
 SHM_DIR = Path("/dev/shm/aideck")
@@ -20,7 +20,7 @@ class AudioRecorder:
     async def start(self) -> tuple[bool, Optional[str]]:
         if self._proc and self._proc.returncode is None:
             return True, None
-        SHM_DIR.mkdir(parents=True, exist_ok=True)
+        ensure_deck_dir(SHM_DIR)
         PTT_AUDIO_PATH.unlink(missing_ok=True)
         try:
             self._proc = await spawn_as_deck(
@@ -35,6 +35,13 @@ class AudioRecorder:
                     str(PTT_AUDIO_PATH),
                 ]
             )
+            await asyncio.sleep(0.15)
+            if self._proc.returncode is not None:
+                err_out = ""
+                if self._proc.stderr:
+                    err_out = (await self._proc.stderr.read()).decode(errors="ignore").strip()
+                self._proc = None
+                return False, f"pw-record beendet: {err_out or 'Unbekannter Fehler'}"
             return True, None
         except Exception as exc:
             return False, f"pw-record Fehler: {exc}"
@@ -44,17 +51,21 @@ class AudioRecorder:
             return None, "Keine aktive Aufnahme."
         proc = self._proc
         self._proc = None
+        err_out = ""
         try:
             if proc.returncode is None:
                 proc.send_signal(signal.SIGINT)
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=2.5)
+                    err_out = (stderr_bytes or b"").decode(errors="ignore").strip()
                 except asyncio.TimeoutError:
                     proc.kill()
                     await proc.wait()
+            elif proc.stderr:
+                err_out = (await proc.stderr.read()).decode(errors="ignore").strip()
         except Exception:
             pass
 
-        if PTT_AUDIO_PATH.exists() and PTT_AUDIO_PATH.stat().st_size > 2000:
+        if PTT_AUDIO_PATH.exists() and PTT_AUDIO_PATH.stat().st_size > 1000:
             return PTT_AUDIO_PATH, None
-        return None, "Aufnahme zu kurz oder leer."
+        return None, f"Aufnahme zu kurz oder leer. {err_out[:100]}".strip()

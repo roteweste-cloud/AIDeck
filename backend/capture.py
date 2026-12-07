@@ -5,7 +5,7 @@ import base64
 from pathlib import Path
 from typing import Optional, Tuple
 
-from .deck_env import run_as_deck
+from .deck_env import ensure_deck_dir, run_as_deck
 
 
 SHM_DIR = Path("/dev/shm/aideck")
@@ -42,7 +42,7 @@ async def capture_screen() -> Tuple[Optional[Path], Optional[str], Optional[str]
     2. Fallback (Desktop / Wayland): spectacle -b -n -> ffmpeg scale 1280px (-update 1)
     Note: kmsgrab is intentionally omitted (fails on 3440x1440 10-bit AR30).
     """
-    SHM_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_deck_dir(SHM_DIR)
     for p in (RAW_PATH, SHOT_PATH):
         if p.exists():
             p.unlink(missing_ok=True)

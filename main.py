@@ -11,6 +11,20 @@ for _p in (str(_PLUGIN_DIR), str(_PLUGIN_DIR / "py_modules")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+# Pure-Python fallback for orjson if ABI wheel does not match SteamOS Python version
+try:
+    import orjson  # noqa: F401
+except Exception:
+    import json as _json
+    import types as _types
+
+    _orjson_shim = _types.ModuleType("orjson")
+    _orjson_shim.loads = _json.loads  # type: ignore[attr-defined]
+    _orjson_shim.dumps = lambda obj, **kw: _json.dumps(obj, ensure_ascii=False).encode("utf-8")  # type: ignore[attr-defined]
+    _orjson_shim.OPT_INDENT_2 = 1  # type: ignore[attr-defined]
+    _orjson_shim.JSONDecodeError = _json.JSONDecodeError  # type: ignore[attr-defined]
+    sys.modules["orjson"] = _orjson_shim
+
 import decky
 
 from backend.audio import AudioRecorder

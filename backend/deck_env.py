@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import pwd
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 
@@ -17,6 +18,18 @@ def get_deck_uid_gid() -> Tuple[int, int]:
         return pw.pw_uid, pw.pw_gid
     except KeyError:
         return 1000, 1000
+
+
+def ensure_deck_dir(path: Path) -> None:
+    """Create directory and ensure user `deck` can write to it even when backend runs as root."""
+    path.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0:
+        uid, gid = get_deck_uid_gid()
+        try:
+            os.chown(path, uid, gid)
+            os.chmod(path, 0o775)
+        except Exception:
+            pass
 
 
 def build_deck_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:

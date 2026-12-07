@@ -349,7 +349,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             disabled={isStreaming}
             style={{
               padding: "4px 8px",
+              width: "auto",
               minWidth: "auto",
+              flex: "0 1 auto",
               fontSize: "11px",
               background: "rgba(255,255,255,0.08)",
             }}
@@ -360,37 +362,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ))}
       </Focusable>
 
-      {/* Input Row: PTT + Text + Send */}
+      {/* Full-width Text Input Row */}
+      <div style={{ width: "100%" }}>
+        <TextField
+          value={inputText}
+          placeholder="Frage tippen oder unten 🎤 PTT drücken..."
+          onChange={(e) => setInputText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              handleSend(inputText);
+            }
+          }}
+        />
+      </div>
+
+      {/* Action Buttons Row: PTT + Send */}
       <Focusable
         flow-children="horizontal"
-        style={{ display: "flex", gap: "6px", alignItems: "center" }}
+        style={{ display: "flex", gap: "8px", alignItems: "center" }}
       >
         <DialogButton
           disabled={isStreaming}
           style={{
-            padding: "6px 12px",
-            minWidth: "auto",
+            padding: "8px 12px",
+            flex: 1,
             background: isRecording ? "#dc2626" : undefined,
           }}
           onClick={togglePtt}
         >
-          {isRecording ? "⏹ Senden" : "🎤 PTT"}
+          {isRecording ? "⏹ Stopp & Senden" : "🎤 PTT Sprache"}
         </DialogButton>
-        <div style={{ flex: 1 }}>
-          <TextField
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSend(inputText);
-              }
-            }}
-          />
-        </div>
         <DialogButton
           disabled={isStreaming || !inputText.trim()}
-          style={{ padding: "6px 12px", minWidth: "auto" }}
+          style={{ padding: "8px 12px", flex: 1 }}
           onClick={() => handleSend(inputText)}
         >
           Senden
