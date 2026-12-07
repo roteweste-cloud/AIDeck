@@ -230,6 +230,8 @@ class GeminiWebProvider(BaseAIProvider):
             "-H",
             f"Push-ID: {self._push_id}",
             "-H",
+            "X-Tenant-Id: bard-storage",
+            "-H",
             "Origin: https://gemini.google.com",
             "-H",
             "Referer: https://gemini.google.com/",
@@ -339,12 +341,27 @@ class GeminiWebProvider(BaseAIProvider):
 
         req_file_data = [[[fid], fname] for fid, fname in uploaded] if uploaded else None
         message_content = [effective_prompt, 0, None, req_file_data, None, None, 0]
+        uuid_val = str(uuid.uuid4()).upper()
 
         inner_req_list: List[Any] = [None] * 81
         inner_req_list[0] = message_content
         inner_req_list[1] = ["de"]
         inner_req_list[2] = chat_meta
+        inner_req_list[6] = [1]
         inner_req_list[7] = 1
+        inner_req_list[10] = 1
+        inner_req_list[11] = 0
+        inner_req_list[17] = [[0]]
+        inner_req_list[18] = 0
+        inner_req_list[27] = 1
+        inner_req_list[30] = [4]
+        inner_req_list[41] = [1]
+        inner_req_list[53] = 0
+        inner_req_list[59] = uuid_val
+        inner_req_list[61] = []
+        inner_req_list[68] = 1
+        inner_req_list[79] = 1
+        inner_req_list[80] = 1
 
         body_str = urllib.parse.urlencode(
             {
@@ -390,7 +407,7 @@ class GeminiWebProvider(BaseAIProvider):
                 "-H",
                 "X-Same-Domain: 1",
                 "-H",
-                f'x-goog-ext-525005358-jspb: ["{uuid.uuid4()}",1]',
+                f'x-goog-ext-525005358-jspb: ["{uuid_val}",1]',
                 "-H",
                 f"User-Agent: {USER_AGENT}",
                 "-H",
