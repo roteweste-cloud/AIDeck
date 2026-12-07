@@ -1,187 +1,242 @@
-import asyncio
-import json
-import re
-import tempfile
-from contextlib import AsyncExitStack
-from pathlib import Path
+"""AIDeck Decky Loader 3.x Backend Entrypoint."""
+from __future__ import annotations
 
-import aiohttp
+import asyncio
+from pathlib import Path
+from typing import Any, Dict, Optional
+
 import decky
 
-import web_driver
-import screenshot
-from grips import watch_grips
-from cdp import CDP, find_target, socket_url
-
-BASE = Path(__file__).resolve().parent
-LEGACY_PROMPTS = json.loads((BASE / "defaults/prompts.json").read_text(encoding="utf-8"))
-PROMPTS = json.loads((BASE / "defaults/prompts.en.json").read_text(encoding="utf-8"))
-PROVIDERS = web_driver.PROVIDERS
-DARK_MODE = (BASE / "py_modules/dark_mode.js").read_text(encoding="utf-8")
-DEFAULTS = {"enabled": False, "buttons": [32, 33], "prompts": PROMPTS, "chats": {}, "provider": "chatgpt"}
+from backend.audio import AudioRecorder
+from backend.capture import SHOT_PATH, capture_screen
+from backend.config import SettingsManager
+from backend.database import ThreadDatabase
+from backend.input_listener import InputTriggerListener
+from backend.providers.gemini_web import GeminiWebProvider
+from backend.updater import PluginUpdater
 
 
 class Plugin:
-    async def _main(self):
-        self.file = Path(decky.DECKY_PLUGIN_SETTINGS_DIR) / "settings.json"
-        self.file.parent.mkdir(parents=True, exist_ok=True)
+    async def _main(self) -> None:
+        self.settings_mgr = SettingsManager(decky.DECKY_PLUGIN_SETTINGS_DIR)
+        self.db = ThreadDatabase(decky.DECKY_PLUGIN_RUNTIME_DIR)
+        self.audio = AudioRecorder()
+        self.updater = PluginUpdater(decky.DECKY_PLUGIN_DIR)
+
+        cfg = self.settings_mgr.get()
+        self.provider = GeminiWebProvider(
+            settings_dir=decky.DECKY_PLUGIN_SETTINGS_DIR,
+            runtime_dir=decky.DECKY_PLUGIN_RUNTIME_DIR,
+            model=cfg.get("gemini_model", "gemini-2.5-flash"),
+        )
+
+        self._active_game_id = "steam_home"
+        self._active_game_name = "SteamOS / Allgemein"
+
+        self.input_listener = InputTriggerListener(
+            get_settings=self.settings_mgr.get,
+            on_overlay_trigger=self._handle_global_overlay_trigger,
+            on_ptt_down=self._handle_global_ptt_down,
+            on_ptt_up=self._handle_global_ptt_up,
+        )
+        await self.input_listener.start()
+        decky.logger.info("AIDeck v3.0.0 backend initialized.")
+
+    async def _unload(self) -> None:
+        if hasattr(self, "input_listener"):
+            await self.input_listener.stop()
+        decky.logger.info("AIDeck backend unloaded.")
+
+    # --- Global trigger callbacks ---
+
+    async def _handle_global_overlay_trigger(self) -> None:
+        _, b64, err = await capture_screen()
+        thread = self.db.get_thread(self._active_game_id, self._active_game_name)
+        await decky.emit(
+            "aideck_open_overlay",
+            {
+                "game_id": self._active_game_id,
+                "game_name": self._active_game_name,
+                "screenshot_b64": b64,
+                "screenshot_error": err,
+                "thread": thread,
+            },
+        )
+
+    async def _handle_global_ptt_down(self) -> None:
+        await self.audio.start()
+
+    async def _handle_global_ptt_up(self) -> None:
+        audio_path, err = await self.audio.stop()
+        if audio_path and not err:
+            cfg = self.settings_mgr.get()
+            await self.send_prompt(
+                self._active_game_id,
+                self._active_game_name,
+                "",
+                bool(cfg.get("default_include_screenshot", True)),
+                str(audio_path),
+            )
+
+    # --- RPC methods exposed to @decky/api ---
+
+    async def get_settings(self) -> Dict[str, Any]:
+        return self.settings_mgr.get()
+
+    async def save_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        updated = self.settings_mgr.update(patch)
+        if "gemini_model" in patch:
+            self.provider.model = updated["gemini_model"]
+        return updated
+
+    async def set_active_game(self, game_id: str, game_name: str) -> Dict[str, Any]:
+        self._active_game_id = game_id
+        self._active_game_name = game_name
+        return self.db.get_thread(game_id, game_name)
+
+    async def get_thread(self, game_id: str, game_name: str) -> Dict[str, Any]:
+        return self.db.get_thread(game_id, game_name)
+
+    async def reset_thread(self, game_id: str, game_name: str) -> Dict[str, Any]:
+        return self.db.reset_thread(game_id, game_name)
+
+    async def capture_screenshot(self) -> Dict[str, Any]:
+        _, b64, err = await capture_screen()
+        return {"ok": b64 is not None, "image_b64": b64, "error": err}
+
+    async def start_ptt_recording(self) -> Dict[str, Any]:
+        ok, err = await self.audio.start()
+        return {"ok": ok, "error": err}
+
+    async def stop_ptt_recording(self) -> Dict[str, Any]:
+        path, err = await self.audio.stop()
+        return {"ok": path is not None, "audio_path": str(path) if path else None, "error": err}
+
+    async def start_trigger_record(self, target: str) -> Dict[str, Any]:
+        if target not in ("overlay_trigger", "ptt_trigger"):
+            return {"ok": False, "error": "Ungültiges Ziel."}
+        binding = await self.input_listener.record_trigger(timeout=5.0)
+        if not binding:
+            return {"ok": False, "error": "Keine Taste innerhalb von 5 Sekunden erkannt."}
+        self.settings_mgr.update({target: binding})
+        return {"ok": True, "binding": binding}
+
+    async def send_prompt(
+        self,
+        game_id: str,
+        game_name: str,
+        prompt_text: str,
+        include_screenshot: bool,
+        audio_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        asyncio.create_task(
+            self._stream_prompt_task(
+                game_id,
+                game_name,
+                prompt_text,
+                include_screenshot,
+                Path(audio_path) if audio_path else None,
+            )
+        )
+        return {"ok": True}
+
+    async def _stream_prompt_task(
+        self,
+        game_id: str,
+        game_name: str,
+        prompt_text: str,
+        include_screenshot: bool,
+        audio_path: Optional[Path],
+    ) -> None:
+        thread = self.db.get_thread(game_id, game_name)
+        is_first_turn = thread["turn_count"] == 0
+        provider_meta = self.db.get_provider_meta(game_id)
+
+        image_path: Optional[Path] = None
+        if include_screenshot:
+            if SHOT_PATH.exists():
+                image_path = SHOT_PATH
+            else:
+                path, _, _ = await capture_screen()
+                image_path = path
+
+        user_label = prompt_text.strip() or ("🎤 (Sprachnachricht)" if audio_path else "")
+        self.db.add_message(
+            game_id,
+            game_name,
+            "user",
+            user_label,
+            had_screenshot=image_path is not None,
+            had_audio=audio_path is not None,
+        )
+
+        collected: list[str] = []
         try:
-            self.settings = {**DEFAULTS, **json.loads(self.file.read_text(encoding="utf-8"))}
-        except (OSError, ValueError, TypeError):
-            self.settings = DEFAULTS.copy()
-        if not self.settings.get("menu_first"):
-            self.settings.update(enabled=False, menu_first=True)
-        if self.settings.get("provider") not in PROVIDERS:
-            self.settings["provider"] = "chatgpt"
-        old_prompts = self.settings.get("prompts", {})
-        self.settings["prompts"] = {
-            key: default if old_prompts.get(key) in (None, LEGACY_PROMPTS[key]) else old_prompts[key]
-            for key, default in PROMPTS.items()
-        }
-        chats = self.settings.get("chats", {})
-        legacy_chats = {key: url for key, url in chats.items()
-                        if web_driver.chat_url(PROVIDERS["chatgpt"], url)}
-        self.settings["chats"] = {key: value for key, value in chats.items()
-                                  if key in PROVIDERS and isinstance(value, dict)}
-        if legacy_chats:
-            self.settings["chats"]["chatgpt"] = {**legacy_chats, **self.settings["chats"].get("chatgpt", {})}
-        self.lock = asyncio.Lock()
-        self.target = None
-        self.theme_connection = AsyncExitStack()
-        self.last_error = ""
-        self.temporary = tempfile.TemporaryDirectory(prefix="aideck-")
-        self.shot = Path(self.temporary.name) / "shot.png"
-        self.grip_task = asyncio.create_task(watch_grips(self.grip_pressed))
+            async for delta, new_meta in self.provider.send_turn_stream(
+                game_name=game_name,
+                prompt=prompt_text,
+                provider_meta=provider_meta,
+                is_first_turn=is_first_turn,
+                image_path=image_path,
+                audio_path=audio_path,
+            ):
+                if delta:
+                    collected.append(delta)
+                    await decky.emit(
+                        "aideck_stream_chunk",
+                        {"game_id": game_id, "delta": delta, "done": False},
+                    )
+                if new_meta is not None:
+                    self.db.save_provider_meta(game_id, new_meta)
 
-    async def grip_pressed(self):
-        if self.settings["enabled"] and set(self.settings["buttons"]) == {32, 33}:
-            await decky.emit("grip_shortcut")
+            full_answer = "".join(collected).strip()
+            new_turn_count = self.db.add_message(
+                game_id,
+                game_name,
+                "assistant",
+                full_answer,
+                increment_turn=True,
+            )
+            await decky.emit(
+                "aideck_stream_chunk",
+                {
+                    "game_id": game_id,
+                    "delta": "",
+                    "done": True,
+                    "turn_count": new_turn_count,
+                },
+            )
+        except Exception as exc:
+            decky.logger.error(f"AIDeck stream error: {exc}")
+            await decky.emit(
+                "aideck_stream_chunk",
+                {
+                    "game_id": game_id,
+                    "delta": "",
+                    "done": True,
+                    "error": f"Gemini-Fehler: {exc}",
+                },
+            )
+        finally:
+            if audio_path and audio_path.exists():
+                audio_path.unlink(missing_ok=True)
 
-    async def _unload(self):
-        self.grip_task.cancel()
-        await asyncio.gather(self.grip_task, return_exceptions=True)
-        async with self.lock:
-            await self.theme_connection.aclose()
-            self.temporary.cleanup()
+    # --- Auth & Updates ---
 
-    def save(self, settings):
-        temporary = self.file.with_suffix(".tmp")
-        temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(self.file)
-        self.settings = settings
+    async def get_auth_status(self) -> Dict[str, Any]:
+        return await self.provider.get_auth_status()
 
-    async def get_settings(self):
-        return {k: self.settings[k] for k in ("enabled", "buttons", "prompts", "provider")}
+    async def start_chrome_login(self) -> Dict[str, Any]:
+        return await self.provider.start_chrome_login()
 
-    async def set_settings(self, settings):
-        provider = settings["provider"]
-        if provider not in PROVIDERS:
-            raise ValueError("Unknown AI provider.")
-        buttons = settings["buttons"]
-        if (not isinstance(buttons, list) or not 2 <= len(buttons) <= 64
-                or any(type(b) is not int or not 0 <= b <= 255 for b in buttons)
-                or len(set(buttons)) != len(buttons)):
-            raise ValueError("Choose at least two different buttons.")
-        prompts = settings["prompts"]
-        if any(not isinstance(prompts.get(k), str) or not 1 <= len(prompts[k].strip()) <= 6000
-               for k in PROMPTS):
-            raise ValueError("Prompts must contain between 1 and 6000 characters.")
-        self.save({**self.settings, "enabled": bool(settings["enabled"]),
-                   "buttons": buttons, "provider": provider, "prompts": {k: prompts[k] for k in PROMPTS}})
+    async def import_chrome_cookies(self) -> Dict[str, Any]:
+        return await self.provider.import_chrome_cookies()
 
-    async def register_browser(self, marker):
-        if not re.fullmatch(r"[0-9a-f-]{36}", marker):
-            raise ValueError("Invalid browser identifier.")
-        self.target = await find_target(marker)
-        await self.theme_connection.aclose()
-        # Keep the debugger session attached so the script runs on every navigation.
-        async with AsyncExitStack() as connection:
-            session = await connection.enter_async_context(
-                aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)))
-            endpoint = await socket_url(session, self.target)
-            socket = await connection.enter_async_context(session.ws_connect(endpoint))
-            cdp = CDP(socket)
-            try:
-                await cdp.call("Page.addScriptToEvaluateOnNewDocument", source=DARK_MODE)
-                await cdp.call("Emulation.setEmulatedMedia",
-                               features=[{"name": "prefers-color-scheme", "value": "dark"}])
-            except RuntimeError as error:
-                decky.logger.warning("AI Deck: %s", error)
-            self.theme_connection = connection.pop_all()
-        return PROVIDERS[self.settings["provider"]]["home"]
+    async def save_manual_cookies(self, psid: str, psidts: str) -> Dict[str, Any]:
+        return await self.provider.save_manual_cookies(psid, psidts)
 
-    def url(self, appid, provider_id):
-        provider = PROVIDERS[provider_id]
-        value = self.settings["chats"].get(provider_id, {}).get(appid)
-        return value if web_driver.chat_url(provider, value) else provider["home"]
+    async def check_for_update(self) -> Dict[str, Any]:
+        return await self.updater.check_for_update()
 
-    async def chat_for_game(self, appid, provider_id):
-        return self.url(appid, provider_id)
-
-    async def reset_chat(self, appid, provider_id):
-        provider = PROVIDERS[provider_id]
-        async with self.lock:
-            chats = dict(self.settings["chats"].get(provider_id, {}))
-            chats.pop(appid, None)
-            self.save({**self.settings, "chats": {**self.settings["chats"], provider_id: chats}})
-            return provider["home"]
-
-    async def capture(self, appid):
-        async with self.lock:
-            self.shot.unlink(missing_ok=True)
-            try:
-                async with asyncio.timeout(12):
-                    detected = await screenshot.capture(self.shot, appid)
-                self.last_error = ""
-                return detected
-            except Exception as error:
-                self.last_error = str(error) or "Gamescope capture timed out."
-                decky.logger.warning("AI Deck capture: %s", self.last_error)
-                raise RuntimeError(self.last_error) from error
-
-    async def discard(self):
-        async with self.lock:
-            self.shot.unlink(missing_ok=True)
-
-    async def send_to_chat(self, appid, game, provider_id):
-        async with self.lock:
-            try:
-                if not self.shot.is_file():
-                    raise RuntimeError("No screenshot is available.")
-                provider = PROVIDERS[provider_id]
-                url = self.url(appid, provider_id)
-                template = "follow" if web_driver.chat_url(provider, url) else "first"
-                prompt = self.settings["prompts"][template].replace("{game}", game)
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
-                    endpoint = await socket_url(session, self.target)
-                    async with session.ws_connect(endpoint) as socket:
-                        new_url = await web_driver.send(CDP(socket), provider, url, self.shot, prompt)
-                chats = {**self.settings["chats"].get(provider_id, {}), appid: new_url}
-                self.save({**self.settings, "chats": {**self.settings["chats"], provider_id: chats}})
-                self.last_error = ""
-            except Exception as error:
-                self.last_error = str(error) or "Timed out sending the screenshot."
-                decky.logger.warning("AI Deck: %s", self.last_error)
-                raise RuntimeError(self.last_error) from error
-            finally:
-                self.shot.unlink(missing_ok=True)
-
-    async def browser_action(self, action, provider_id):
-        if action not in {"focus", "state"}:
-            raise ValueError("Unknown browser action.")
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
-            endpoint = await socket_url(session, self.target)
-            async with session.ws_connect(endpoint) as socket:
-                return await web_driver.page(CDP(socket), PROVIDERS[provider_id], action)
-
-    async def status(self):
-        ready = None
-        provider_id = self.settings["provider"]
-        if self.target:
-            try:
-                state = await self.browser_action("state", provider_id)
-                if state:
-                    ready = False if state["login"] else (True if state["composer"] else None)
-            except Exception:
-                pass
-        return {"provider": provider_id, "ready": ready, "lastError": self.last_error}
+    async def install_update(self) -> Dict[str, Any]:
+        return await self.updater.install_latest()

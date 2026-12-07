@@ -1,0 +1,223 @@
+import React, { useEffect, useState } from "react";
+import {
+  ButtonItem,
+  PanelSection,
+  PanelSectionRow,
+  ToggleField,
+} from "@decky/ui";
+import { api } from "../api";
+import { ChatView } from "./ChatView";
+import type { AuthStatus, PluginSettings, UpdateStatus } from "../types";
+
+interface QAMPanelProps {
+  currentGameId: string;
+  currentGameName: string;
+  onOpenOverlayNow: () => void;
+}
+
+export const QAMPanel: React.FC<QAMPanelProps> = ({
+  currentGameId,
+  currentGameName,
+  onOpenOverlayNow,
+}) => {
+  const [settings, setSettings] = useState<PluginSettings | null>(null);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
+  const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [showInlineChat, setShowInlineChat] = useState<boolean>(false);
+
+  const loadAll = async () => {
+    const [s, a, u] = await Promise.all([
+      api.getSettings(),
+      api.getAuthStatus(),
+      api.checkForUpdate(),
+    ]);
+    setSettings(s);
+    setAuth(a);
+    setUpdate(u);
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  const handleRecordTrigger = async (
+    target: "overlay_trigger" | "ptt_trigger"
+  ) => {
+    setRecordingTarget(target);
+    setFeedback("Drücke jetzt deine gewünschte Taste / Kombo (5s Timeout)...");
+    const res = await api.startTriggerRecord(target);
+    setRecordingTarget(null);
+    if (res.ok && res.binding) {
+      setFeedback(`Trigger gespeichert: ${res.binding.label}`);
+      const updated = await api.getSettings();
+      setSettings(updated);
+    } else {
+      setFeedback(res.error ?? "Aufnahme abgebrochen.");
+    }
+  };
+
+  const handleStartChromeLogin = async () => {
+    setFeedback("Starte Chrome-Login-Fenster (Desktop-Modus)...");
+    const res = await api.startChromeLogin();
+    setFeedback(res.message);
+  };
+
+  const handleImportCookies = async () => {
+    setFeedback("Importiere Gemini-Session über Chrome CDP...");
+    const res = await api.importChromeCookies();
+    setAuth(res);
+    setFeedback(res.message);
+  };
+
+  const handleInstallUpdate = async () => {
+    setFeedback("Lade und installiere Update...");
+    const res = await api.installUpdate();
+    setFeedback(res.message);
+  };
+
+  if (!settings) {
+    return (
+      <PanelSection title="AIDeck">
+        <PanelSectionRow>
+          <div>Lade Einstellungen...</div>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  return (
+    <>
+      <PanelSection title="AIDeck Schnellstart">
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", opacity: 0.8 }}>
+            Aktuelles Spiel: <strong>{currentGameName}</strong>
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={onOpenOverlayNow}>
+            Floating-Overlay jetzt öffnen
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Inline-Chat im QAM (Fallback)"
+            checked={showInlineChat || settings.overlay_mode === "qam_fallback"}
+            onChange={(val) => {
+              setShowInlineChat(val);
+              api
+                .saveSettings({
+                  overlay_mode: val ? "qam_fallback" : "floating",
+                })
+                .then(setSettings);
+            }}
+          />
+        </PanelSectionRow>
+      </PanelSection>
+
+      {(showInlineChat || settings.overlay_mode === "qam_fallback") && (
+        <PanelSection title="Chat (QAM-Fallback)">
+          <PanelSectionRow>
+            <ChatView
+              gameId={currentGameId}
+              gameName={currentGameName}
+              initialScreenshotB64={null}
+              initialThread={null}
+              settings={settings}
+              compact
+            />
+          </PanelSectionRow>
+        </PanelSection>
+      )}
+
+      <PanelSection title="Gemini Web-Login (ohne API-Key)">
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px" }}>
+            Status:{" "}
+            <strong
+              style={{ color: auth?.authenticated ? "#4ade80" : "#f87171" }}
+            >
+              {auth?.authenticated ? "Verbunden" : "Nicht angemeldet"}
+            </strong>
+            {auth?.message ? ` — ${auth.message}` : ""}
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={handleStartChromeLogin}>
+            1. Chrome für Gemini-Login starten
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={handleImportCookies}>
+            2. Session aus Chrome übernehmen
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Frei belegbare Trigger">
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={recordingTarget !== null}
+            onClick={() => handleRecordTrigger("overlay_trigger")}
+          >
+            Overlay-Trigger: {settings.overlay_trigger.label}
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={recordingTarget !== null}
+            onClick={() => handleRecordTrigger("ptt_trigger")}
+          >
+            Push-to-Talk: {settings.ptt_trigger.label}
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Standardmäßig Screenshot mitsenden"
+            checked={settings.default_include_screenshot}
+            onChange={(val) => {
+              api
+                .saveSettings({ default_include_screenshot: val })
+                .then(setSettings);
+            }}
+          />
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Updates (GitHub Releases)">
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px" }}>
+            Installiert: v{update?.current_version ?? "3.0.0"}
+            {update?.latest_version ? ` | Neu: v${update.latest_version}` : ""}
+          </div>
+        </PanelSectionRow>
+        {update?.update_available && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={handleInstallUpdate}>
+              Jetzt auf v{update.latest_version} aktualisieren
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() => api.checkForUpdate().then(setUpdate)}
+          >
+            Auf Updates prüfen
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+
+      {feedback && (
+        <PanelSection>
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", color: "#fbbf24" }}>{feedback}</div>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
+    </>
+  );
+};

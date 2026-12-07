@@ -1,1 +1,12 @@
-{"name":"AI Deck","author":"AIDeck","flags":["root"],"api_version":1,"publish":{"tags":["utility"],"description":"Screenshot-based AI game assistance in Steam Deck Game Mode."}}
+{
+  "name": "AIDeck",
+  "author": "roteweste-cloud",
+  "version": "3.0.0",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["ai", "gemini", "overlay", "assistant", "voice"],
+    "description": "Ultraschnelles KI-Gaming-Overlay für SteamOS Game Mode (Gemini Web-Login ohne API-Key, Gamescope-Screenshots, Push-to-Talk & Spiel-Gedächtnis).",
+    "image": ""
+  }
+}
