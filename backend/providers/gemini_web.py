@@ -19,7 +19,7 @@ GEMINI_STREAM_URL = (
     "https://gemini.google.com/_/BardChatUi/data/"
     "assistant.lamda.BardFrontendService/StreamGenerate"
 )
-GEMINI_UPLOAD_URL = "https://content-push.clients6.google.com/upload"
+GEMINI_UPLOAD_URL = "https://content-push.googleapis.com/upload"
 SHM_DIR = Path("/dev/shm/aideck")
 
 USER_AGENT = (
