@@ -337,7 +337,7 @@ class GeminiWebProvider(BaseAIProvider):
         else:
             chat_meta = default_meta
 
-        req_file_data = [[[fid, 1], fname] for fid, fname in uploaded] if uploaded else None
+        req_file_data = [[[fid], fname] for fid, fname in uploaded] if uploaded else None
         message_content = [effective_prompt, 0, None, req_file_data, None, None, 0]
 
         inner_req_list: List[Any] = [None] * 81
