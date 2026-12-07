@@ -26,6 +26,8 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [isUpdating, setIsUpdating] = useState<boolean>(false);
   const [companionUrl, setCompanionUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showInlineChat, setShowInlineChat] = useState<boolean>(false);
@@ -95,10 +97,40 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
     notify(res.message);
   };
 
+  const handleCheckUpdate = async () => {
+    setIsUpdating(true);
+    setUpdateMsg("Prüfe GitHub Releases...");
+    try {
+      const res = await api.checkForUpdate();
+      setUpdate(res);
+      if (res.error) {
+        setUpdateMsg(`Fehler: ${res.error}`);
+      } else if (res.update_available) {
+        setUpdateMsg(`Neue Version v${res.latest_version} verfügbar!`);
+        toaster.toast({ title: "AIDeck Update", body: `v${res.latest_version} verfügbar!` });
+      } else {
+        setUpdateMsg(`Bereits aktuell (v${res.current_version}).`);
+      }
+    } catch (err) {
+      setUpdateMsg(`Prüfung fehlgeschlagen: ${String(err)}`);
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
   const handleInstallUpdate = async () => {
-    notify("Lade und installiere Update...");
-    const res = await api.installUpdate();
-    notify(res.message);
+    setIsUpdating(true);
+    setUpdateMsg("Lade AIDeck.zip herunter & installiere...");
+    toaster.toast({ title: "AIDeck", body: "Update wird geladen..." });
+    try {
+      const res = await api.installUpdate();
+      setUpdateMsg(res.message);
+      toaster.toast({ title: "AIDeck", body: res.message });
+    } catch (err) {
+      setUpdateMsg(`Update-Fehler: ${String(err)}`);
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
   if (!settings) {
@@ -258,13 +290,24 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
       <PanelSection title="Updates (GitHub Releases)">
         <PanelSectionRow>
           <div style={{ fontSize: "12px" }}>
-            Installiert: v{update?.current_version ?? "3.0.0"}
+            Installiert: v{update?.current_version ?? "3.0.4"}
             {update?.latest_version ? ` | Neu: v${update.latest_version}` : ""}
           </div>
         </PanelSectionRow>
+        {(updateMsg || update?.error) && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", color: "#fbbf24" }}>
+              {updateMsg ?? update?.error}
+            </div>
+          </PanelSectionRow>
+        )}
         {update?.update_available && (
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={handleInstallUpdate}>
+            <ButtonItem
+              layout="below"
+              disabled={isUpdating}
+              onClick={handleInstallUpdate}
+            >
               Jetzt auf v{update.latest_version} aktualisieren
             </ButtonItem>
           </PanelSectionRow>
@@ -272,7 +315,8 @@ export const QAMPanel: React.FC<QAMPanelProps> = ({
         <PanelSectionRow>
           <ButtonItem
             layout="below"
-            onClick={() => api.checkForUpdate().then(setUpdate)}
+            disabled={isUpdating}
+            onClick={handleCheckUpdate}
           >
             Auf Updates prüfen
           </ButtonItem>
