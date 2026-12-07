@@ -46,16 +46,19 @@ jobs:
         run: |
           mkdir -p build/AIDeck/py_modules
           pip install --no-cache-dir --target build/AIDeck/py_modules -r requirements.txt
-          # Add C-extension .so files for Python 3.12 and 3.13 alongside 3.11 without overwriting
+          # Add C-extension .so files for Python 3.12 and 3.13 alongside 3.11 (per-package so one sdist never blocks others)
           for pyver in 3.12 3.13; do
             rm -rf /tmp/abi_ext
             mkdir -p /tmp/abi_ext
-            pip install --no-cache-dir --no-deps --only-binary=:all: \
-              --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux_2_28_x86_64 \
-              --python-version "$pyver" --target /tmp/abi_ext \
-              orjson pydantic-core || true
-            cp -rn /tmp/abi_ext/* build/AIDeck/py_modules/ || true
+            for pkg in orjson pydantic-core cffi cryptography curl-cffi websockets lz4; do
+              pip install --no-cache-dir --no-deps --only-binary=:all: \
+                --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux_2_28_x86_64 \
+                --python-version "$pyver" --target /tmp/abi_ext "$pkg" || true
+            done
+            (cd /tmp/abi_ext && find . -name '*.so' -exec cp --parents -n {} "$GITHUB_WORKSPACE/build/AIDeck/py_modules/" \;)
           done
+          echo "=== Bundled .so extensions ==="
+          find build/AIDeck/py_modules -name '*.so' | sort
 
       - name: Assemble Decky plugin ZIP
         run: |
